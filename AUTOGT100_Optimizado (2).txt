@@ -1,0 +1,1474 @@
+-- SHINKEHUB | AUTO GK JUMP + HITBOX + KEY SYSTEM
+-- Cierre permanente: M + K simultáneamente 5 veces.
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local HttpService = game:GetService("HttpService")
+local Workspace = game:GetService("Workspace")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+
+local LocalPlayer = Players.LocalPlayer
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+
+local SHOW_STATUS_DOTS = true
+local PermanentClosed = false
+
+--------------------------------------------------
+-- CONFIGURACIÓN AUTO GK JUMP
+--------------------------------------------------
+
+local DIVE_UP = 50
+
+local MaxSimulationSteps = 60
+local StepSize = 0.05
+
+local step = 0.35
+local maxStep = 3.0
+
+local AUTOGK_MIN_SHOT_SPEED = 30
+local MIN_TIME_TO_GOAL = 0.06
+local MAX_TIME_TO_GOAL = 2.2
+
+local MOVE_COOLDOWN = 0.10 -- Menos actualizaciones de movimiento para reducir carga
+local MAX_LATERAL_DISTANCE = 5
+
+local SHOT_CONFIRM_DELAY = 0
+local SHOT_CONFIRM_TOLERANCE = 7
+
+local JUMP_COOLDOWN = 0.65
+
+local lastMove = 0
+local lastTargetZ = nil
+
+local pendingShotBall = nil
+local pendingShotSince = 0
+local pendingShotZ = nil
+
+local lastJumpTime = 0
+local jumpedForShot = false
+
+--------------------------------------------------
+-- KEY SYSTEM
+--------------------------------------------------
+
+local DISCORD_INVITE = "https://discord.gg/feK5JK35SE"
+local KEY_IMAGE = "rbxassetid://75492716201935"
+local WORKER_URL = "https://divecrackultra.shinkehub-336.workers.dev"
+
+local keyActivated = false
+local failedAttempts = 0
+local MAX_FAILED_ATTEMPTS = 3
+local validating = false
+
+local KeyGui = Instance.new("ScreenGui")
+KeyGui.Name = "LionKeySystem"
+KeyGui.ResetOnSpawn = false
+KeyGui.IgnoreGuiInset = true
+KeyGui.Parent = PlayerGui
+
+local Panel = Instance.new("Frame")
+Panel.Name = "KeyPanel"
+Panel.Size = UDim2.new(0, 330, 0, 270)
+Panel.Position = UDim2.fromScale(0.5, 0.5)
+Panel.AnchorPoint = Vector2.new(0.5, 0.5)
+Panel.BackgroundColor3 = Color3.fromRGB(20, 20, 25)
+Panel.BackgroundTransparency = 0.08
+Panel.BorderSizePixel = 0
+Panel.ClipsDescendants = true
+Panel.Parent = KeyGui
+
+local PanelCorner = Instance.new("UICorner")
+PanelCorner.CornerRadius = UDim.new(0, 14)
+PanelCorner.Parent = Panel
+
+local KeyBackground = Instance.new("ImageLabel")
+KeyBackground.Name = "KeyBackground"
+KeyBackground.Size = UDim2.fromScale(1, 1)
+KeyBackground.BackgroundTransparency = 1
+KeyBackground.BorderSizePixel = 0
+KeyBackground.Image = KEY_IMAGE
+KeyBackground.ScaleType = Enum.ScaleType.Crop
+KeyBackground.ZIndex = 1
+KeyBackground.Parent = Panel
+
+local DarkOverlay = Instance.new("Frame")
+DarkOverlay.Name = "DarkOverlay"
+DarkOverlay.Size = UDim2.fromScale(1, 1)
+DarkOverlay.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+DarkOverlay.BackgroundTransparency = 0.35
+DarkOverlay.BorderSizePixel = 0
+DarkOverlay.ZIndex = 2
+DarkOverlay.Parent = Panel
+
+local Title = Instance.new("TextLabel")
+Title.Name = "DragTitle"
+Title.Size = UDim2.new(1, -20, 0, 40)
+Title.Position = UDim2.new(0, 10, 0, 8)
+Title.BackgroundTransparency = 1
+Title.Text = "SHINKEHUB"
+Title.TextColor3 = Color3.fromRGB(255, 255, 255)
+Title.TextScaled = true
+Title.Font = Enum.Font.GothamBold
+Title.ZIndex = 3
+Title.Active = true
+Title.Parent = Panel
+
+--------------------------------------------------
+-- MENÚ MOVIBLE
+--------------------------------------------------
+
+local dragging = false
+local dragStart
+local startPosition
+local activeDragInput
+
+Title.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.Touch
+        or input.UserInputType == Enum.UserInputType.MouseButton1 then
+
+        dragging = true
+        dragStart = input.Position
+        startPosition = Panel.Position
+
+        if input.UserInputType == Enum.UserInputType.Touch then
+            activeDragInput = input
+        else
+            activeDragInput = nil
+        end
+    end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+    if not dragging then return end
+
+    local isMouseMovement =
+        input.UserInputType == Enum.UserInputType.MouseMovement
+
+    local isActiveTouch =
+        activeDragInput ~= nil
+        and input == activeDragInput
+
+    if isMouseMovement or isActiveTouch then
+        local delta = input.Position - dragStart
+
+        Panel.Position = UDim2.new(
+            startPosition.X.Scale,
+            startPosition.X.Offset + delta.X,
+            startPosition.Y.Scale,
+            startPosition.Y.Offset + delta.Y
+        )
+    end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+        or (activeDragInput ~= nil and input == activeDragInput) then
+
+        dragging = false
+        activeDragInput = nil
+    end
+end)
+
+--------------------------------------------------
+-- CONTROLES DE KEY
+--------------------------------------------------
+
+local PrivateKey = Instance.new("TextLabel")
+PrivateKey.Size = UDim2.new(1, -20, 0, 18)
+PrivateKey.Position = UDim2.new(0, 10, 0, 43)
+PrivateKey.BackgroundTransparency = 1
+PrivateKey.Text = "- PRIVATE KEY"
+PrivateKey.TextColor3 = Color3.fromRGB(180, 180, 180)
+PrivateKey.TextScaled = true
+PrivateKey.Font = Enum.Font.Gotham
+PrivateKey.ZIndex = 3
+PrivateKey.Parent = Panel
+
+local Subtitle = Instance.new("TextLabel")
+Subtitle.Size = UDim2.new(1, -20, 0, 24)
+Subtitle.Position = UDim2.new(0, 10, 0, 63)
+Subtitle.BackgroundTransparency = 1
+Subtitle.Text = "Enter your key"
+Subtitle.TextColor3 = Color3.fromRGB(220, 220, 220)
+Subtitle.TextScaled = true
+Subtitle.Font = Enum.Font.Gotham
+Subtitle.ZIndex = 3
+Subtitle.Parent = Panel
+
+local KeyBox = Instance.new("TextBox")
+KeyBox.Size = UDim2.new(1, -40, 0, 42)
+KeyBox.Position = UDim2.new(0, 20, 0, 91)
+KeyBox.BackgroundColor3 = Color3.fromRGB(35, 35, 42)
+KeyBox.BackgroundTransparency = 0.05
+KeyBox.BorderSizePixel = 0
+KeyBox.PlaceholderText = "Enter key..."
+KeyBox.PlaceholderColor3 = Color3.fromRGB(150, 150, 150)
+KeyBox.Text = ""
+KeyBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+KeyBox.TextScaled = true
+KeyBox.Font = Enum.Font.Gotham
+KeyBox.ClearTextOnFocus = false
+KeyBox.ZIndex = 3
+KeyBox.Parent = Panel
+
+local BoxCorner = Instance.new("UICorner")
+BoxCorner.CornerRadius = UDim.new(0, 8)
+BoxCorner.Parent = KeyBox
+
+local ActivateButton = Instance.new("TextButton")
+ActivateButton.Size = UDim2.new(1, -40, 0, 38)
+ActivateButton.Position = UDim2.new(0, 20, 0, 140)
+ActivateButton.BackgroundColor3 = Color3.fromRGB(55, 125, 255)
+ActivateButton.BorderSizePixel = 0
+ActivateButton.Text = "ACTIVATE"
+ActivateButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+ActivateButton.TextScaled = true
+ActivateButton.Font = Enum.Font.GothamBold
+ActivateButton.ZIndex = 3
+ActivateButton.Parent = Panel
+
+local ButtonCorner = Instance.new("UICorner")
+ButtonCorner.CornerRadius = UDim.new(0, 8)
+ButtonCorner.Parent = ActivateButton
+
+local DiscordButton = Instance.new("TextButton")
+DiscordButton.Size = UDim2.new(1, -40, 0, 30)
+DiscordButton.Position = UDim2.new(0, 20, 0, 180)
+DiscordButton.BackgroundColor3 = Color3.fromRGB(88, 101, 242)
+DiscordButton.BorderSizePixel = 0
+DiscordButton.Text = "DISCORD"
+DiscordButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+DiscordButton.TextScaled = true
+DiscordButton.Font = Enum.Font.GothamBold
+DiscordButton.ZIndex = 3
+DiscordButton.Parent = Panel
+
+local DiscordCorner = Instance.new("UICorner")
+DiscordCorner.CornerRadius = UDim.new(0, 8)
+DiscordCorner.Parent = DiscordButton
+
+local Status = Instance.new("TextLabel")
+Status.Size = UDim2.new(1, -40, 0, 40)
+Status.Position = UDim2.new(0, 20, 0, 215)
+Status.BackgroundTransparency = 1
+Status.Text = ""
+Status.TextColor3 = Color3.fromRGB(255, 70, 70)
+Status.TextScaled = true
+Status.Font = Enum.Font.Gotham
+Status.ZIndex = 3
+Status.Parent = Panel
+
+DiscordButton.Activated:Connect(function()
+    local copied = false
+
+    pcall(function()
+        if setclipboard then
+            setclipboard(DISCORD_INVITE)
+            copied = true
+        end
+    end)
+
+    if copied then
+        Status.Text = "Discord link copied!"
+        Status.TextColor3 = Color3.fromRGB(100, 255, 130)
+    else
+        Status.Text = DISCORD_INVITE
+        Status.TextColor3 = Color3.fromRGB(220, 220, 220)
+    end
+end)
+
+--------------------------------------------------
+-- VALIDACIÓN DE KEY
+--------------------------------------------------
+
+local function ValidateKeyRemote(key)
+    local requestFunction =
+        (syn and syn.request)
+        or (http and http.request)
+        or request
+        or http_request
+
+    if not requestFunction then
+        return false, "HTTP request unavailable"
+    end
+
+    local ok, response = pcall(function()
+        return requestFunction({
+            Url = WORKER_URL .. "/validate",
+            Method = "POST",
+            Headers = {
+                ["Content-Type"] = "application/json"
+            },
+            Body = HttpService:JSONEncode({
+                key = key,
+                userId = tostring(LocalPlayer.UserId)
+            })
+        })
+    end)
+
+    if not ok or not response then
+        return false, "Connection error"
+    end
+
+    local decoded, data = pcall(function()
+        return HttpService:JSONDecode(response.Body or "")
+    end)
+
+    if not decoded or type(data) ~= "table" then
+        return false, "Invalid server response"
+    end
+
+    return data.valid == true, data.error or "Invalid key"
+end
+
+local function ActivateKey()
+    if keyActivated or validating then return end
+
+    local enteredKey =
+        KeyBox.Text:gsub("^%s+", ""):gsub("%s+$", "")
+
+    if enteredKey == "" then
+        Status.Text = "Enter your key"
+        Status.TextColor3 = Color3.fromRGB(255, 70, 70)
+        return
+    end
+
+    validating = true
+    ActivateButton.Text = "CHECKING..."
+
+    local valid, message = ValidateKeyRemote(enteredKey)
+
+    validating = false
+    ActivateButton.Text = "ACTIVATE"
+
+    if valid then
+        keyActivated = true
+
+        Status.Text = "Key activated!"
+        Status.TextColor3 = Color3.fromRGB(100, 255, 130)
+
+        task.wait(0.35)
+
+        if KeyGui and KeyGui.Parent then
+            KeyGui:Destroy()
+        end
+
+        return
+    end
+
+    failedAttempts += 1
+    KeyBox.Text = ""
+
+    if failedAttempts >= MAX_FAILED_ATTEMPTS then
+        Status.Text = "Maximum attempts reached"
+        Status.TextColor3 = Color3.fromRGB(255, 70, 70)
+
+        task.wait(0.5)
+        LocalPlayer:Kick("No se pudo validar la key.")
+        return
+    end
+
+    Status.Text = message
+        .. " | Intentos restantes: "
+        .. (MAX_FAILED_ATTEMPTS - failedAttempts)
+
+    Status.TextColor3 = Color3.fromRGB(255, 70, 70)
+end
+
+ActivateButton.Activated:Connect(ActivateKey)
+
+KeyBox.FocusLost:Connect(function(enterPressed)
+    if enterPressed then
+        ActivateKey()
+    end
+end)
+
+repeat
+    task.wait()
+until keyActivated
+
+--------------------------------------------------
+-- VARIABLES GENERALES
+--------------------------------------------------
+
+local GOAL_WIDTH = 50
+local GOAL_HEIGHT = 30
+
+local HitboxEnabled = false
+local HitboxSize = 25
+local LastHitbox = nil
+local OriginalHitboxProperties = {}
+local HitboxScanCache = nil
+local HitboxLastScan = 0
+
+local followEnabled = true
+local AutoGK_On = false
+
+local humanoid
+local rootPart
+
+-- DETECCIÓN DE AMBAS PORTERÍAS
+local cachedGoalLine = nil
+local lastGoalSearch = 0
+local GOAL_SEARCH_INTERVAL = 1.5 -- Reduce escaneos completos de Workspace
+
+--------------------------------------------------
+-- HITBOX
+--------------------------------------------------
+
+local function FindHitbox()
+    if HitboxScanCache and HitboxScanCache.Parent then
+        return HitboxScanCache
+    end
+
+    if os.clock() - HitboxLastScan < 0.35 then
+        return HitboxScanCache
+    end
+
+    HitboxLastScan = os.clock()
+    HitboxScanCache = nil
+
+    local function scan(root)
+        if not root then return nil end
+
+        local ba = root:FindFirstChild("BallAnims", true)
+
+        if ba then
+            local h = ba:FindFirstChild("Hitbox")
+                or ba:FindFirstChild("Hitbox", true)
+
+            if h and h:IsA("BasePart") then
+                return h
+            end
+        end
+
+        local h2 = root:FindFirstChild("Hitbox", true)
+
+        if h2 and h2:IsA("BasePart") then
+            return h2
+        end
+
+        return nil
+    end
+
+    local football = Workspace:FindFirstChild("Football")
+
+    if football then
+        local h = scan(football)
+
+        if h then
+            HitboxScanCache = h
+            return h
+        end
+
+        local ball = football:FindFirstChild("BALL")
+            or football:FindFirstChild("Ball")
+
+        if ball then
+            local h = scan(ball)
+
+            if h then
+                HitboxScanCache = h
+                return h
+            end
+        end
+    end
+
+    for _, obj in ipairs(Workspace:GetChildren()) do
+        local name = obj.Name:lower()
+
+        if name:find("ball") or name:find("football") then
+            local h = scan(obj)
+
+            if h then
+                HitboxScanCache = h
+                return h
+            end
+        end
+    end
+
+    return nil
+end
+
+local function SaveHitboxProperties(hitbox)
+    if OriginalHitboxProperties[hitbox] then return end
+
+    OriginalHitboxProperties[hitbox] = {
+        Size = hitbox.Size,
+        Transparency = hitbox.Transparency,
+        CanCollide = hitbox.CanCollide,
+        Massless = hitbox.Massless,
+        Color = hitbox.Color,
+        Material = hitbox.Material
+    }
+end
+
+local function RestoreHitbox()
+    for hitbox, props in pairs(OriginalHitboxProperties) do
+        if hitbox and hitbox.Parent then
+            pcall(function()
+                hitbox.Size = props.Size
+                hitbox.Transparency = props.Transparency
+                hitbox.CanCollide = props.CanCollide
+                hitbox.Massless = props.Massless
+                hitbox.Color = props.Color
+                hitbox.Material = props.Material
+            end)
+        end
+    end
+
+    LastHitbox = nil
+    HitboxScanCache = nil
+end
+
+local function UpdateHitbox()
+    if PermanentClosed then return false end
+
+    local hitbox = FindHitbox()
+
+    if not hitbox or not hitbox:IsA("BasePart") then
+        return false
+    end
+
+    if hitbox ~= LastHitbox then
+        LastHitbox = hitbox
+        SaveHitboxProperties(hitbox)
+    end
+
+    if not HitboxEnabled then
+        RestoreHitbox()
+        return true
+    end
+
+    return pcall(function()
+        hitbox.Size = Vector3.new(
+            HitboxSize,
+            HitboxSize,
+            HitboxSize
+        )
+
+        hitbox.Transparency = 1
+        hitbox.CanCollide = false
+        hitbox.Massless = true
+    end)
+end
+
+--------------------------------------------------
+-- INDICADORES H / A / J
+--------------------------------------------------
+
+local StatusGui = Instance.new("ScreenGui")
+StatusGui.Name = "ShinkeHubStatus"
+StatusGui.ResetOnSpawn = false
+StatusGui.IgnoreGuiInset = true
+StatusGui.Parent = PlayerGui
+
+local function CreateStatusDot(letter, position)
+    local button = Instance.new("TextButton")
+    button.Name = letter .. "StatusDot"
+    button.Size = UDim2.new(0, 24, 0, 24)
+    button.Position = position
+    button.BackgroundColor3 = Color3.fromRGB(220, 50, 50)
+    button.BorderSizePixel = 0
+    button.Text = letter
+    button.TextColor3 = Color3.fromRGB(255, 255, 255)
+    button.TextScaled = true
+    button.Font = Enum.Font.GothamBold
+    button.AutoButtonColor = false
+    button.Visible = SHOW_STATUS_DOTS
+    button.Active = true
+    button.Parent = StatusGui
+
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(1, 0)
+    corner.Parent = button
+
+    local draggingDot = false
+    local dragStartDot
+    local startPosDot
+
+    button.InputBegan:Connect(function(input)
+        if PermanentClosed then return end
+
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+
+            draggingDot = true
+            dragStartDot = input.Position
+            startPosDot = button.Position
+        end
+    end)
+
+    UserInputService.InputChanged:Connect(function(input)
+        if PermanentClosed or not draggingDot then return end
+
+        if input.UserInputType == Enum.UserInputType.MouseMovement
+            or input.UserInputType == Enum.UserInputType.Touch then
+
+            local delta = input.Position - dragStartDot
+
+            button.Position = UDim2.new(
+                startPosDot.X.Scale,
+                startPosDot.X.Offset + delta.X,
+                startPosDot.Y.Scale,
+                startPosDot.Y.Offset + delta.Y
+            )
+        end
+    end)
+
+    UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+
+            draggingDot = false
+        end
+    end)
+
+    return button
+end
+
+local HStatus = CreateStatusDot("H", UDim2.new(0, 20, 0, 120))
+local AStatus = CreateStatusDot("A", UDim2.new(0, 48, 0, 120))
+local JStatus = CreateStatusDot("J", UDim2.new(0, 76, 0, 120))
+
+local function UpdateStatusDots()
+    if PermanentClosed then return end
+
+    HStatus.BackgroundColor3 = HitboxEnabled
+        and Color3.fromRGB(0, 230, 75)
+        or Color3.fromRGB(220, 50, 50)
+
+    AStatus.BackgroundColor3 = followEnabled
+        and Color3.fromRGB(0, 230, 75)
+        or Color3.fromRGB(220, 50, 50)
+
+    JStatus.BackgroundColor3 = AutoGK_On
+        and Color3.fromRGB(0, 230, 75)
+        or Color3.fromRGB(220, 50, 50)
+end
+
+--------------------------------------------------
+-- PERSONAJE: RESPAWN
+--------------------------------------------------
+
+local function resetGKState()
+    humanoid = nil
+    rootPart = nil
+
+    pendingShotBall = nil
+    pendingShotSince = 0
+    pendingShotZ = nil
+
+    jumpedForShot = false
+    lastTargetZ = nil
+    lastMove = 0
+
+    -- Limpiar caché para volver a detectar la portería.
+    cachedGoalLine = nil
+    lastGoalSearch = 0
+end
+
+local function setup(char)
+    if PermanentClosed or not char then return end
+
+    resetGKState()
+
+    if LocalPlayer.Character ~= char then
+        return
+    end
+
+    local newHumanoid = char:WaitForChild("Humanoid", 10)
+    local newRoot = char:WaitForChild("HumanoidRootPart", 10)
+
+    if PermanentClosed then return end
+    if LocalPlayer.Character ~= char then return end
+    if not newHumanoid or not newRoot then return end
+    if newHumanoid.Health <= 0 then return end
+
+    humanoid = newHumanoid
+    rootPart = newRoot
+
+    lastJumpTime = 0
+    lastMove = 0
+    jumpedForShot = false
+    pendingShotBall = nil
+    pendingShotZ = nil
+
+    print("SHINKEHUB | CHARACTER READY")
+end
+
+LocalPlayer.CharacterAdded:Connect(function(char)
+    task.spawn(setup, char)
+end)
+
+LocalPlayer.CharacterRemoving:Connect(function(char)
+    if LocalPlayer.Character == char then
+        resetGKState()
+    end
+end)
+
+if LocalPlayer.Character then
+    task.spawn(setup, LocalPlayer.Character)
+end
+
+--------------------------------------------------
+-- CONTROLES GENERALES
+--------------------------------------------------
+
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if PermanentClosed or gameProcessed then return end
+
+    if input.KeyCode == Enum.KeyCode.DPadLeft
+        or input.KeyCode == Enum.KeyCode.H then
+
+        HitboxEnabled = not HitboxEnabled
+
+        if HitboxEnabled then
+            UpdateHitbox()
+        else
+            RestoreHitbox()
+        end
+
+        UpdateStatusDots()
+    end
+
+    if input.KeyCode == Enum.KeyCode.DPadRight
+        or input.UserInputType == Enum.UserInputType.MouseButton2 then
+
+        followEnabled = not followEnabled
+        UpdateStatusDots()
+    end
+end)
+
+Workspace.DescendantAdded:Connect(function(obj)
+    if PermanentClosed then return end
+
+    if obj.Name == "Football" or obj.Name == "Hitbox" then
+        HitboxScanCache = nil
+
+        task.defer(function()
+            if not PermanentClosed then
+                UpdateHitbox()
+            end
+        end)
+    end
+end)
+
+task.spawn(function()
+    while task.wait(0.05) do
+        if PermanentClosed then break end
+
+        if HitboxEnabled then
+            UpdateHitbox()
+        end
+    end
+end)
+
+--------------------------------------------------
+-- AUTOGK
+--------------------------------------------------
+
+local function ToggleAutoGK()
+    if PermanentClosed then return end
+
+    AutoGK_On = not AutoGK_On
+
+    lastTargetZ = nil
+    pendingShotBall = nil
+    pendingShotZ = nil
+    jumpedForShot = false
+    lastMove = 0
+    cachedGoalLine = nil
+    lastGoalSearch = 0
+
+    if AutoGK_On then
+        lastJumpTime = 0
+    end
+
+    UpdateStatusDots()
+end
+
+AStatus.Activated:Connect(function()
+    if PermanentClosed then return end
+
+    followEnabled = not followEnabled
+    UpdateStatusDots()
+end)
+
+HStatus.Activated:Connect(function()
+    if PermanentClosed then return end
+
+    HitboxEnabled = not HitboxEnabled
+
+    if HitboxEnabled then
+        UpdateHitbox()
+    else
+        RestoreHitbox()
+    end
+
+    UpdateStatusDots()
+end)
+
+JStatus.Activated:Connect(function()
+    if PermanentClosed then return end
+    ToggleAutoGK()
+end)
+
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if PermanentClosed or gameProcessed then return end
+
+    if input.KeyCode == Enum.KeyCode.J
+        or input.KeyCode == Enum.KeyCode.ButtonB then
+
+        ToggleAutoGK()
+    end
+end)
+
+--------------------------------------------------
+-- BUSCAR PERSONAJE Y BALÓN
+--------------------------------------------------
+
+local function getCharacterParts()
+    if PermanentClosed then return nil, nil end
+
+    local character = LocalPlayer.Character
+
+    if not character then
+        return nil, nil
+    end
+
+    local hrp = character:FindFirstChild("HumanoidRootPart")
+    local characterHumanoid =
+        character:FindFirstChildOfClass("Humanoid")
+
+    if not hrp or not characterHumanoid
+        or characterHumanoid.Health <= 0 then
+
+        return nil, nil
+    end
+
+    humanoid = characterHumanoid
+    rootPart = hrp
+
+    return hrp, characterHumanoid
+end
+
+local function findFootballForGK()
+    if PermanentClosed then return nil end
+
+    local found = Workspace:FindFirstChild("Football", true)
+
+    if not found then return nil end
+
+    if found:IsA("BasePart") then
+        return found
+    end
+
+    local namedPart = found:FindFirstChild("BALL", true)
+        or found:FindFirstChild("Hitbox", true)
+
+    if namedPart and namedPart:IsA("BasePart") then
+        return namedPart
+    end
+
+    if found:IsA("Model") then
+        return found.PrimaryPart
+            or found:FindFirstChildWhichIsA("BasePart", true)
+    end
+
+    return found:FindFirstChildWhichIsA("BasePart", true)
+end
+
+--------------------------------------------------
+-- DETECTAR PORTERÍA: AMBAS PORTERÍAS
+--------------------------------------------------
+
+local function findMyGoalLine(hrp)
+    if PermanentClosed or not hrp then return nil end
+
+    local now = os.clock()
+
+    if now - lastGoalSearch < GOAL_SEARCH_INTERVAL then
+        if cachedGoalLine and cachedGoalLine.Parent
+            and cachedGoalLine:IsA("BasePart") then
+
+            return cachedGoalLine
+        end
+
+        return nil
+    end
+
+    lastGoalSearch = now
+
+    local closestGoal = nil
+    local closestDistance = math.huge
+
+    for _, obj in ipairs(Workspace:GetDescendants()) do
+        if PermanentClosed then return nil end
+
+        if obj.Name == "GoalLine" and obj:IsA("BasePart") then
+            local distance = (obj.Position - hrp.Position).Magnitude
+
+            if distance < closestDistance then
+                closestDistance = distance
+                closestGoal = obj
+            end
+        end
+    end
+
+    cachedGoalLine = closestGoal
+    return cachedGoalLine
+end
+
+--------------------------------------------------
+-- DETECTAR BALÓN CONTROLADO
+--------------------------------------------------
+
+local function ballIsControlled(ball)
+    if PermanentClosed then return true end
+
+    for _, otherPlayer in ipairs(Players:GetPlayers()) do
+        if PermanentClosed then return true end
+
+        if otherPlayer ~= LocalPlayer then
+            local character = otherPlayer.Character
+
+            local otherHrp = character
+                and character:FindFirstChild("HumanoidRootPart")
+
+            if otherHrp
+                and (ball.Position - otherHrp.Position).Magnitude < 4 then
+
+                return true
+            end
+        end
+    end
+
+    return false
+end
+
+--------------------------------------------------
+-- PREDECIR IMPACTO: EJE DE PORTERÍA AUTOMÁTICO
+--------------------------------------------------
+
+local function getGoalAxes(goalLine)
+    if not goalLine then return nil end
+
+    local size = goalLine.Size
+    local cf = goalLine.CFrame
+
+    if size.X <= size.Z then
+        return cf.RightVector, cf.LookVector, math.max(size.Z, 1)
+    else
+        return cf.LookVector, cf.RightVector, math.max(size.X, 1)
+    end
+end
+
+local function predictImpact(ball, goalLine)
+    if PermanentClosed then return nil end
+    if not ball or not goalLine then return nil end
+
+    local origin = ball.Position
+    local velocity = ball.AssemblyLinearVelocity
+
+    if velocity.Magnitude < AUTOGK_MIN_SHOT_SPEED then
+        return nil
+    end
+
+    local normal, lateral, halfWidth = getGoalAxes(goalLine)
+
+    if not normal or not lateral then
+        return nil
+    end
+
+    local distanceToPlane =
+        (goalLine.Position - origin):Dot(normal)
+
+    local velocityToPlane = velocity:Dot(normal)
+
+    if math.abs(velocityToPlane) < 2 then
+        return nil
+    end
+
+    local timeToGoal = distanceToPlane / velocityToPlane
+
+    if timeToGoal < MIN_TIME_TO_GOAL
+        or timeToGoal > MAX_TIME_TO_GOAL then
+
+        return nil
+    end
+
+    local impactPosition = origin + velocity * timeToGoal
+
+    local impactY = impactPosition.Y
+        - 0.5 * Workspace.Gravity * timeToGoal ^ 2
+
+    if impactY <= 0 or impactY >= GOAL_HEIGHT then
+        return nil
+    end
+
+    local impact = Vector3.new(
+        impactPosition.X,
+        impactY,
+        impactPosition.Z
+    )
+
+    local lateralDistance =
+        (impact - goalLine.Position):Dot(lateral)
+
+    if math.abs(lateralDistance) > halfWidth + 5 then
+        return nil
+    end
+
+    return impact, lateral
+end
+
+--------------------------------------------------
+-- SALTO HACIA LA TRAYECTORIA
+--------------------------------------------------
+
+local function performGKJump(hrp, characterHumanoid)
+    if PermanentClosed then return false end
+    if not hrp or not characterHumanoid then return false end
+    if characterHumanoid.Health <= 0 then return false end
+
+    local now = os.clock()
+
+    if now - lastJumpTime < JUMP_COOLDOWN then
+        return false
+    end
+
+    local success = pcall(function()
+        characterHumanoid:ChangeState(
+            Enum.HumanoidStateType.Jumping
+        )
+
+        local currentVelocity = hrp.AssemblyLinearVelocity
+
+        hrp.AssemblyLinearVelocity = Vector3.new(
+            currentVelocity.X,
+            DIVE_UP,
+            currentVelocity.Z
+        )
+    end)
+
+    if success then
+        lastJumpTime = now
+        return true
+    end
+
+    return false
+end
+
+--------------------------------------------------
+-- MOVIMIENTO LATERAL + SALTO
+--------------------------------------------------
+
+local function applyGK()
+    if PermanentClosed or not AutoGK_On then return end
+
+    local hrp, characterHumanoid = getCharacterParts()
+
+    if not hrp or not characterHumanoid then
+        pendingShotBall = nil
+        pendingShotZ = nil
+        jumpedForShot = false
+        lastTargetZ = nil
+        return
+    end
+
+    local ball = findFootballForGK()
+
+    if not ball or not ball:IsA("BasePart") then
+        pendingShotBall = nil
+        pendingShotZ = nil
+        jumpedForShot = false
+        lastTargetZ = nil
+        return
+    end
+
+    local goalLine = findMyGoalLine(hrp)
+
+    if not goalLine then
+        pendingShotBall = nil
+        pendingShotZ = nil
+        jumpedForShot = false
+        return
+    end
+
+    local impact, lateral = predictImpact(ball, goalLine)
+
+    if not impact then
+        pendingShotBall = nil
+        pendingShotZ = nil
+        jumpedForShot = false
+        lastTargetZ = nil
+        return
+    end
+
+    local now = os.clock()
+
+    local lateralImpact =
+        (impact - goalLine.Position):Dot(lateral)
+
+    if pendingShotBall ~= ball then
+        pendingShotBall = ball
+        pendingShotSince = now
+        pendingShotZ = lateralImpact
+        jumpedForShot = false
+    end
+
+    if pendingShotZ
+        and math.abs(lateralImpact - pendingShotZ)
+            > SHOT_CONFIRM_TOLERANCE then
+
+        pendingShotSince = now
+        pendingShotZ = lateralImpact
+        jumpedForShot = false
+    end
+
+    pendingShotZ = lateralImpact
+
+    if now - pendingShotSince < SHOT_CONFIRM_DELAY then
+        return
+    end
+
+    --------------------------------------------------
+    -- SALTO
+    --------------------------------------------------
+
+    if not jumpedForShot then
+        local jumpSucceeded = performGKJump(
+            hrp,
+            characterHumanoid
+        )
+
+        if jumpSucceeded then
+            jumpedForShot = true
+        end
+    end
+
+    --------------------------------------------------
+    -- MOVIMIENTO LATERAL
+    --------------------------------------------------
+
+    if not followEnabled then
+        return
+    end
+
+    if now - lastMove < MOVE_COOLDOWN then
+        return
+    end
+
+    local lateralOffset =
+        (impact - hrp.Position):Dot(lateral)
+
+    lateralOffset = math.clamp(
+        lateralOffset,
+        -MAX_LATERAL_DISTANCE,
+        MAX_LATERAL_DISTANCE
+    )
+
+    if math.abs(lateralOffset) < 0.7 then
+        return
+    end
+
+    local movement = math.clamp(
+        lateralOffset * step,
+        -maxStep,
+        maxStep
+    )
+
+    if math.abs(movement) < 0.05 then
+        return
+    end
+
+    local movementVector = lateral * movement
+    local currentPosition = hrp.Position
+    local newPosition = currentPosition + Vector3.new(
+        movementVector.X,
+        0,
+        movementVector.Z
+    )
+
+    lastTargetZ = lateralImpact
+    lastMove = now
+
+    pcall(function()
+        if PermanentClosed then return end
+
+        hrp.CFrame = CFrame.new(
+            newPosition,
+            newPosition + hrp.CFrame.LookVector
+        )
+    end)
+end
+
+--------------------------------------------------
+-- ACTUALIZACIÓN AUTOGK
+--------------------------------------------------
+
+local AUTOGK_UPDATE_INTERVAL = 0.08 -- Aproximadamente 12.5 actualizaciones por segundo
+local lastAutoGKUpdate = 0
+
+RunService.Heartbeat:Connect(function()
+    if PermanentClosed or not AutoGK_On then return end
+
+    local now = os.clock()
+
+    if now - lastAutoGKUpdate < AUTOGK_UPDATE_INTERVAL then
+        return
+    end
+
+    lastAutoGKUpdate = now
+
+    local success, err = pcall(applyGK)
+
+    if not success then
+        warn("SHINKEHUB AUTO GK ERROR:", err)
+    end
+end)
+
+--------------------------------------------------
+-- OCULTAR / MOSTRAR H A J
+-- SECUENCIA: 8 9 0 U
+--------------------------------------------------
+
+local SecretSequence = {
+    Enum.KeyCode.Eight,
+    Enum.KeyCode.Nine,
+    Enum.KeyCode.Zero,
+    Enum.KeyCode.U
+}
+
+local SecretPosition = 1
+local LastSecretInput = 0
+local SecretTimeout = 3
+local DotsVisible = true
+
+local function ToggleStatusDots()
+    if PermanentClosed then return end
+
+    DotsVisible = not DotsVisible
+
+    HStatus.Visible = DotsVisible
+    AStatus.Visible = DotsVisible
+    JStatus.Visible = DotsVisible
+end
+
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if PermanentClosed or gameProcessed then return end
+
+    if os.clock() - LastSecretInput > SecretTimeout then
+        SecretPosition = 1
+    end
+
+    LastSecretInput = os.clock()
+
+    if input.KeyCode == SecretSequence[SecretPosition] then
+        SecretPosition += 1
+
+        if SecretPosition > #SecretSequence then
+            SecretPosition = 1
+            ToggleStatusDots()
+        end
+    elseif input.KeyCode == SecretSequence[1] then
+        SecretPosition = 2
+    else
+        SecretPosition = 1
+    end
+end)
+
+--------------------------------------------------
+-- COMANDO SECRETO: L2 + L1 + R1
+--------------------------------------------------
+
+local GamepadButtons = {
+    L2 = false,
+    L1 = false,
+    R1 = false
+}
+
+local GamepadComboActivated = false
+
+local function CheckGamepadCombo()
+    if PermanentClosed then return end
+
+    local pressed =
+        GamepadButtons.L2
+        and GamepadButtons.L1
+        and GamepadButtons.R1
+
+    if pressed and not GamepadComboActivated then
+        GamepadComboActivated = true
+        ToggleStatusDots()
+    elseif not pressed then
+        GamepadComboActivated = false
+    end
+end
+
+UserInputService.InputBegan:Connect(function(input)
+    if PermanentClosed then return end
+
+    local key = input.KeyCode
+
+    if key == Enum.KeyCode.ButtonL2 then
+        GamepadButtons.L2 = true
+    elseif key == Enum.KeyCode.ButtonL1 then
+        GamepadButtons.L1 = true
+    elseif key == Enum.KeyCode.ButtonR1 then
+        GamepadButtons.R1 = true
+    else
+        return
+    end
+
+    CheckGamepadCombo()
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+    if PermanentClosed then return end
+
+    local key = input.KeyCode
+
+    if key == Enum.KeyCode.ButtonL2 then
+        GamepadButtons.L2 = false
+    elseif key == Enum.KeyCode.ButtonL1 then
+        GamepadButtons.L1 = false
+    elseif key == Enum.KeyCode.ButtonR1 then
+        GamepadButtons.R1 = false
+    else
+        return
+    end
+
+    CheckGamepadCombo()
+end)
+
+--------------------------------------------------
+-- MACRO SPACE + C
+-- 4 / KEYPAD FOUR / L3
+--------------------------------------------------
+
+local MacroBusy = false
+
+local function RunMacro()
+    if PermanentClosed or MacroBusy then return end
+
+    MacroBusy = true
+
+    task.spawn(function()
+        pcall(function()
+            VirtualInputManager:SendKeyEvent(
+                true, Enum.KeyCode.Space, false, game
+            )
+
+            task.wait(0.03)
+
+            VirtualInputManager:SendKeyEvent(
+                false, Enum.KeyCode.Space, false, game
+            )
+
+            task.wait(0.03)
+
+            VirtualInputManager:SendKeyEvent(
+                true, Enum.KeyCode.C, false, game
+            )
+
+            task.wait(0.03)
+
+            VirtualInputManager:SendKeyEvent(
+                false, Enum.KeyCode.C, false, game
+            )
+        end)
+
+        MacroBusy = false
+    end)
+end
+
+UserInputService.InputBegan:Connect(function(input, processed)
+    if processed or PermanentClosed then return end
+
+    if input.KeyCode == Enum.KeyCode.Four
+        or input.KeyCode == Enum.KeyCode.KeypadFour
+        or input.KeyCode == Enum.KeyCode.ButtonL3 then
+
+        RunMacro()
+    end
+end)
+
+--------------------------------------------------
+-- CIERRE DEFINITIVO
+-- M + K SIMULTÁNEAMENTE 5 VECES
+--------------------------------------------------
+
+local MKPressCount = 0
+local MPressed = false
+local KPressed = false
+local ComboReady = true
+
+local function PermanentClose()
+    if PermanentClosed then return end
+
+    PermanentClosed = true
+
+    HitboxEnabled = false
+    followEnabled = false
+    AutoGK_On = false
+
+    pcall(function()
+        RestoreHitbox()
+    end)
+
+    for _, button in ipairs({HStatus, AStatus, JStatus}) do
+        if button then
+            button.Visible = false
+            button.Active = false
+        end
+    end
+
+    if StatusGui then
+        StatusGui:Destroy()
+    end
+
+    print("SHINKEHUB | PERMANENTLY CLOSED")
+end
+
+UserInputService.InputBegan:Connect(function(input, processed)
+    if processed or PermanentClosed then return end
+
+    if input.KeyCode == Enum.KeyCode.M then
+        MPressed = true
+    elseif input.KeyCode == Enum.KeyCode.K then
+        KPressed = true
+    end
+
+    if MPressed and KPressed and ComboReady then
+        ComboReady = false
+        MKPressCount += 1
+
+        if MKPressCount >= 5 then
+            PermanentClose()
+        end
+    end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+    if input.KeyCode == Enum.KeyCode.M then
+        MPressed = false
+    elseif input.KeyCode == Enum.KeyCode.K then
+        KPressed = false
+    end
+
+    if not MPressed or not KPressed then
+        ComboReady = true
+    end
+end)
+
+--------------------------------------------------
+-- INICIO
+--------------------------------------------------
+
+UpdateStatusDots()
+
+print("SHINKEHUB | AUTO GK JUMP LOADED")
